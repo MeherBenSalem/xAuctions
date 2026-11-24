@@ -42,6 +42,9 @@ import java.util.logging.Level;
  */
 public class XAuctionsPlugin extends JavaPlugin {
 
+    /** bStats plugin ID; also bstats-id in plugin.yml (checked in CI by scripts/check_plugin_yml.py). */
+    static final int BSTATS_ID = 34108;
+
     private static XAuctionsPlugin instance;
 
     // Managers & Services
@@ -217,7 +220,7 @@ public class XAuctionsPlugin extends JavaPlugin {
      */
     private void startMetrics() {
         try {
-            Metrics metrics = new Metrics(this, 34108);
+            Metrics metrics = new Metrics(this, BSTATS_ID);
             metrics.addCustomChart(new SimplePie("server_software", () -> Bukkit.getServer().getName()));
         } catch (Exception ex) {
             getLogger().warning("Failed to start bStats metrics: " + ex.getMessage());

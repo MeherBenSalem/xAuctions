@@ -3,6 +3,8 @@ version: '${project.version}'
 main: io.nightbeam.studio.xauctions.XAuctionsPlugin
 api-version: '1.20'
 folia-supported: true
+# bStats plugin ID (read by scripts/check_plugin_yml.py; Bukkit ignores it)
+bstats-id: 34108
 authors: [NightBeam Studio]
 description: Scalable auction house plugin for Paper, Folia, and related servers
 website: https://www.nightbeam.cloud

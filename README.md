@@ -14,9 +14,8 @@ Scalable auction house plugin for Paper, Folia, Purpur, Spigot, and Bukkit serve
 
 ## Requirements
 
-- Java 21
-- Minecraft **1.20.1 through 26.3**
-- Paper, Folia, Purpur, Spigot, or Bukkit (Paper/Folia recommended)
+- Paper and Folia 1.20 to 26.3, Java 17+ (one jar for all of them)
+- Purpur, Spigot and Bukkit also load it; Paper/Folia recommended
 
 See [`release/supported-minecraft.json`](release/supported-minecraft.json) for the full publish matrix.
 
@@ -32,7 +31,21 @@ See [`release/supported-minecraft.json`](release/supported-minecraft.json) for t
 mvn clean package
 ```
 
-Output: `target/xAuctions-1.3.0.jar`
+Output: `target/xAuctions-1.3.0.jar`. The build needs JDK 17 to 21 and emits Java 17 bytecode, compiled against
+the Paper 1.20.1 API.
+
+## Tests and CI
+
+```bash
+mvn test                                   # JUnit 5 unit tests
+python3 scripts/check_plugin_yml.py        # after mvn package: plugin.yml, bStats ID, Java 17 bytecode
+scripts/smoke_boot.sh paper 1.20.1 target/xAuctions-1.3.0.jar   # boot a real server with the plugin (needs Java 17)
+```
+
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and by hand: unit tests, the plugin.yml check, and smoke
+boots on Paper 1.20.1, Paper 26.3 and the newest Folia.
+
+Metrics: bStats plugin ID 34108.
 
 ## Usage
 

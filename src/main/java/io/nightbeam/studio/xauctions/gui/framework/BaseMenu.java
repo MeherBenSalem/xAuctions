@@ -36,7 +36,7 @@ public abstract class BaseMenu extends AbstractMenu {
                 if (plugin.getPluginConfig().isGuiSoundsEnabled() && event.getWhoClicked() instanceof Player player) {
                     try {
                         String soundName = plugin.getPluginConfig().getSound("click");
-                        player.playSound(player.getLocation(), Sound.valueOf(soundName), 1.0f, 1.0f);
+                        player.playSound(player.getLocation(), soundByName(soundName), 1.0f, 1.0f);
                     } catch (IllegalArgumentException ignored) {
                         // Invalid sound
                     }
@@ -45,6 +45,25 @@ public abstract class BaseMenu extends AbstractMenu {
                 menuItem.getAction().execute(event);
             }
         }
+    }
+
+    /**
+     * Sound by its constant name (e.g. UI_BUTTON_CLICK). Sound was an enum up to 1.21.2 and is an interface with the
+     * same constants since 1.21.3, so Sound.valueOf doesn't link on newer servers; the static field works on both.
+     */
+    static Sound soundByName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("No sound name");
+        }
+        try {
+            Object value = Sound.class.getField(name).get(null);
+            if (value instanceof Sound sound) {
+                return sound;
+            }
+        } catch (ReflectiveOperationException ignored) {
+            // Unknown name: handled below like Sound.valueOf did.
+        }
+        throw new IllegalArgumentException("Unknown sound: " + name);
     }
 
     protected void setItem(int slot, MenuItem menuItem) {

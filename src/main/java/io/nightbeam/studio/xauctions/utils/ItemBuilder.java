@@ -120,7 +120,10 @@ public class ItemBuilder {
         if (glow && meta != null) {
             // Use DURABILITY (Unbreaking) as it's common and has no effect on most items in
             // GUI
-            meta.addEnchant(Enchantment.DURABILITY, 1, true);
+            Enchantment glowEnchant = unbreaking();
+            if (glowEnchant != null) {
+                meta.addEnchant(glowEnchant, 1, true);
+            }
             meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
         }
         return this;
@@ -131,5 +134,26 @@ public class ItemBuilder {
             item.setItemMeta(meta);
         }
         return item;
+    }
+
+    /**
+     * Unbreaking, looked up by key: the DURABILITY field was renamed to UNBREAKING in 1.20.5, so neither name
+     * links on every server from 1.20 to 26.x.
+     */
+    private static Enchantment unbreaking() {
+        NamespacedKey key = NamespacedKey.minecraft("unbreaking");
+        try {
+            Enchantment enchantment = org.bukkit.Registry.ENCHANTMENT.get(key);
+            if (enchantment != null) {
+                return enchantment;
+            }
+        } catch (Throwable ignored) {
+            // Registry lookup unavailable; fall back below.
+        }
+        try {
+            return Enchantment.getByKey(key);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }
