@@ -21,7 +21,7 @@ See [`release/supported-minecraft.json`](release/supported-minecraft.json) for t
 
 ## Installation
 
-1. Download the latest release from [Modrinth](https://modrinth.com/plugin/xauctions-advanced-auctions-house) or [CurseForge](https://www.curseforge.com/minecraft/bukkit-plugins/xauctions).
+1. Download the latest release from [CurseForge](https://www.curseforge.com/minecraft/bukkit-plugins/xauctions).
 2. Place the jar in your server `plugins/` folder.
 3. Restart the server and configure `plugins/xAuctions/config.yml`.
 
