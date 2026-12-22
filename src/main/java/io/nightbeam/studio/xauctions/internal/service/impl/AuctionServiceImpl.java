@@ -12,7 +12,6 @@ import io.nightbeam.studio.xauctions.config.PluginConfig;
 import io.nightbeam.studio.xauctions.utils.PlatformAdapter;
 import io.nightbeam.studio.xauctions.utils.Log;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
 import java.util.Set;
@@ -127,6 +126,8 @@ public class AuctionServiceImpl implements AuctionService {
                         throw ex;
                     }
                 }
+                // Do not publish a listing while the previous inventory is still on disk.
+                seller.saveData();
                 mainThread.complete(auction);
             } catch (Throwable t) {
                 mainThread.completeExceptionally(t);
@@ -206,7 +207,7 @@ public class AuctionServiceImpl implements AuctionService {
                         }
 
                         CompletableFuture<Boolean> buyerFinalizeFuture = new CompletableFuture<>();
-                        // Region-safe: buyer inventory, economy withdraw, and world drops are buyer-thread work.
+                        // Region-safe: buyer inventory, economy withdrawal and player saves are buyer-thread work.
                         platformAdapter.runEntityTask(buyer, () -> {
                             try {
                                 EconomyProvider buyerEco = plugin.getEconomyManager().getProvider(auction.getCurrency());
@@ -214,24 +215,18 @@ public class AuctionServiceImpl implements AuctionService {
                                     buyerEco = plugin.getEconomyManager().getDefaultProvider();
                                 }
 
-                                if (!buyer.isOnline() || buyerEco == null || !buyerEco.withdraw(buyer, auction.getPrice())) {
+                                if (!buyer.isOnline() || buyerEco == null
+                                        || buyer.getInventory().firstEmpty() < 0
+                                        || !buyerEco.withdraw(buyer, auction.getPrice())) {
                                     buyerFinalizeFuture.complete(false);
                                     return;
                                 }
 
-                                java.util.HashMap<Integer, org.bukkit.inventory.ItemStack> leftover = buyer.getInventory()
-                                        .addItem(auction.getItemStack());
-                                if (!leftover.isEmpty()) {
-                                    Location dropLocation = buyer.getLocation();
-                                    for (org.bukkit.inventory.ItemStack drop : leftover.values()) {
-                                        // Region-safe: item drops are explicitly scheduled for the location's region.
-                                        platformAdapter.runLocationTask(dropLocation, () ->
-                                                dropLocation.getWorld().dropItem(dropLocation, drop)
-                                        );
-                                    }
-                                    buyer.sendMessage("§eInventory full, item dropped on ground!");
-                                }
-
+                                // A world drop can disappear on a crash. Keep the hold if delivery
+                                // or the player save fails after the debit.
+                                if (!buyer.getInventory().addItem(auction.getItemStack()).isEmpty())
+                                    throw new IllegalStateException("Incomplete delivery after payment");
+                                buyer.saveData();
                                 buyerFinalizeFuture.complete(true);
                             } catch (Throwable throwable) {
                                 buyerFinalizeFuture.completeExceptionally(throwable);
@@ -245,7 +240,7 @@ public class AuctionServiceImpl implements AuctionService {
                                     if (!updated) throw new IllegalStateException("Reservation changed");
                                     return paid;
                                 })).thenCompose(paid -> {
-                            if (!paid) return CompletableFuture.completedFuture(Result.<Void>error("Payment declined"));
+                            if (!paid) return CompletableFuture.completedFuture(Result.<Void>error("Purchase declined. Check balance and keep one inventory slot free."));
                             auction.setSold(true);
                             auction.setBuyerUuid(buyer.getUniqueId());
                             activeCount.decrementAndGet();

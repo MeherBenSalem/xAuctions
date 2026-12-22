@@ -116,6 +116,7 @@ class AuctionFlowTest {
         assertFalse(second.join().isSuccess());
         verify(store).saveAuction(any());
         verify(inventory).setItemInMainHand(null);
+        verify(player).saveData();
     }
 
     JsonStorageProvider seed() {
@@ -123,6 +124,16 @@ class AuctionFlowTest {
         when(plugin.getStorageProvider()).thenReturn(store);
         store.saveAuction(listing).join();
         return store;
+    }
+
+    @Test void fullInventoryReleasesBeforeDebit() throws Exception {
+        var store = seed();
+        when(inventory.firstEmpty()).thenReturn(-1);
+        var buy = service.buyAuction(player, listing);
+        drain(buy);
+        assertFalse(buy.join().isSuccess());
+        verify(eco, never()).withdraw(any(), anyDouble());
+        assertEquals(1, store.loadActiveAuctions().join().size());
     }
 
     @Test void rejectedDebitReopensListing() throws Exception {
@@ -133,7 +144,7 @@ class AuctionFlowTest {
         verify(eco).withdraw(player, 10);
         assertEquals(1, store.loadActiveAuctions().join().size());
         assertNull(listing.getBuyerUuid());
-        verifyNoInteractions(inventory);
+        verify(inventory, never()).addItem(any(ItemStack[].class));
     }
 
     @Test void twoBuyersOnlyOneDebitAndDelivery() throws Exception {
@@ -152,6 +163,7 @@ class AuctionFlowTest {
         assertNotEquals(first.join().isSuccess(), second.join().isSuccess());
         verify(eco).withdraw(any(), eq(10.0));
         verify(inventory).addItem(item);
+        verify(first.join().isSuccess() ? player : other).saveData();
         assertTrue(store.loadPlayerAuctions(seller).join().get(0).isSold());
     }
 
@@ -177,14 +189,14 @@ class AuctionFlowTest {
         drain(buy);
         assertFalse(buy.join().isSuccess());
         verify(eco).withdraw(player, 10);
-        verifyNoInteractions(inventory);
+        verify(inventory, never()).addItem(any(ItemStack[].class));
         checkHold(restart());
     }
 
     @Test void interruptionAfterDebitDoesNotReopenOrPaySeller() throws Exception {
         seed();
         when(eco.withdraw(player, 10)).thenReturn(true);
-        when(player.getInventory()).thenThrow(new IllegalStateException("Disconnected"));
+        doThrow(new IllegalStateException("Save failed")).when(player).saveData();
         var buy = service.buyAuction(player, listing);
         drain(buy);
         assertFalse(buy.join().isSuccess());

@@ -6,7 +6,6 @@ import io.nightbeam.studio.xauctions.api.model.Auction;
 import io.nightbeam.studio.xauctions.api.storage.StorageProvider;
 import io.nightbeam.studio.xauctions.XAuctionsPlugin;
 import io.nightbeam.studio.xauctions.utils.ItemSerializer;
-import org.bukkit.Bukkit;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -29,11 +28,16 @@ public class SqlStorageProvider implements StorageProvider {
     @Override
     public void init() {
         HikariConfig config = new HikariConfig();
-        // TODO: Load these from config.yml properly
-        // For now, we assume defaults or placeholder values, user to configure.
-        config.setJdbcUrl("jdbc:mysql://localhost:3306/minecraft");
-        config.setUsername("root");
-        config.setPassword("password");
+        var settings = plugin.getConfig().getConfigurationSection("storage.connection");
+        if (settings == null) throw new IllegalStateException("Missing storage.connection");
+        String host = settings.getString("host", "localhost");
+        int port = settings.getInt("port", 3306);
+        String database = settings.getString("database", "xauctions");
+        config.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database);
+        config.setUsername(settings.getString("username"));
+        config.setPassword(settings.getString("password"));
+        config.setMaximumPoolSize(settings.getInt("max-pool-size", 10));
+        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
 
         // Optimizations
         config.addDataSourceProperty("cachePrepStmts", "true");
