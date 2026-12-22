@@ -44,6 +44,7 @@ class AuctionFlowTest {
         when(player.getInventory()).thenReturn(inventory);
         when(plugin.getEconomyManager().getProvider("vault")).thenReturn(eco);
         when(eco.has(any(), anyDouble())).thenReturn(true);
+        when(plugin.getServer().getPlayer(seller)).thenReturn(null);
         when(plugin.getDataFolder()).thenReturn(dir.toFile());
         Files.createDirectories(dir.resolve("data"));
         var adapter = plugin.getPlatformAdapter();
@@ -66,7 +67,7 @@ class AuctionFlowTest {
         future.get(1, TimeUnit.SECONDS);
     }
 
-    @Test void overlappingSellsOnlySaveOneStack() throws Exception {
+    AuctionRequest setupSale() {
         StorageProvider store = mock(StorageProvider.class);
         when(plugin.getStorageProvider()).thenReturn(store);
         when(store.loadPlayerAuctions(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
@@ -77,7 +78,37 @@ class AuctionFlowTest {
         when(stack.getAmount()).thenReturn(1);
         when(stack.isSimilar(stack)).thenReturn(true);
         when(inventory.getItemInMainHand()).thenReturn(stack);
-        AuctionRequest request = new AuctionRequest(player, stack, 10, 60);
+        return new AuctionRequest(player, stack, 10, 60);
+    }
+
+    @Test void switchedSlotAbortsBeforeSave() throws Exception {
+        AuctionRequest request = setupSale();
+        when(inventory.getHeldItemSlot()).thenReturn(0, 1);
+        var sale = service.createAuction(request);
+        drain(sale);
+        assertFalse(sale.join().isSuccess());
+        verify(plugin.getStorageProvider(), never()).saveAuction(any());
+        verify(inventory, never()).setItemInMainHand(any());
+    }
+
+    @Test void partialStackOnlyConsumesRequestedQuantity() throws Exception {
+        var request = setupSale();
+        ItemStack held = mock(ItemStack.class);
+        ItemStack remainder = mock(ItemStack.class);
+        when(inventory.getItemInMainHand()).thenReturn(held);
+        when(held.isSimilar(request.item())).thenReturn(true);
+        when(held.getAmount()).thenReturn(5);
+        when(held.clone()).thenReturn(remainder);
+        var sale = service.createAuction(request);
+        drain(sale);
+        assertTrue(sale.join().isSuccess());
+        verify(remainder).setAmount(4);
+        verify(inventory).setItemInMainHand(remainder);
+    }
+
+    @Test void overlappingSellsOnlySaveOneStack() throws Exception {
+        AuctionRequest request = setupSale();
+        var store = plugin.getStorageProvider();
         var first = service.createAuction(request);
         var second = service.createAuction(request);
         drain(CompletableFuture.allOf(first, second));
@@ -103,5 +134,72 @@ class AuctionFlowTest {
         assertEquals(1, store.loadActiveAuctions().join().size());
         assertNull(listing.getBuyerUuid());
         verifyNoInteractions(inventory);
+    }
+
+    @Test void twoBuyersOnlyOneDebitAndDelivery() throws Exception {
+        var store = seed();
+        Player other = mock(Player.class);
+        when(other.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(other.isOnline()).thenReturn(true);
+        when(other.getInventory()).thenReturn(inventory);
+        when(eco.withdraw(any(), eq(10.0))).thenReturn(true);
+        ItemStack item = mock(ItemStack.class);
+        Auction view = spy(listing);
+        doReturn(item).when(view).getItemStack();
+        var first = service.buyAuction(player, view);
+        var second = service.buyAuction(other, view);
+        drain(CompletableFuture.allOf(first, second));
+        assertNotEquals(first.join().isSuccess(), second.join().isSuccess());
+        verify(eco).withdraw(any(), eq(10.0));
+        verify(inventory).addItem(item);
+        assertTrue(store.loadPlayerAuctions(seller).join().get(0).isSold());
+    }
+
+    JsonStorageProvider restart() {
+        var reopened = new JsonStorageProvider(plugin);
+        reopened.invalidateCache(listing.getAuctionId());
+        return reopened;
+    }
+
+    @Test void restartBeforeDebitKeepsUnpaidListingOutOfBothViews() throws Exception {
+        seed();
+        service.buyAuction(player, listing);
+        Objects.requireNonNull(tasks.poll(5, TimeUnit.SECONDS)).run();
+        assertNotNull(tasks.poll(5, TimeUnit.SECONDS)); // stop before buyer task
+        verify(eco, never()).withdraw(any(), anyDouble());
+        checkHold(restart());
+    }
+
+    @Test void unknownDebitSurvivesRestartWithoutRetry() throws Exception {
+        seed();
+        when(eco.withdraw(player, 10)).thenThrow(new IllegalStateException("Lost response"));
+        var buy = service.buyAuction(player, listing);
+        drain(buy);
+        assertFalse(buy.join().isSuccess());
+        verify(eco).withdraw(player, 10);
+        verifyNoInteractions(inventory);
+        checkHold(restart());
+    }
+
+    @Test void interruptionAfterDebitDoesNotReopenOrPaySeller() throws Exception {
+        seed();
+        when(eco.withdraw(player, 10)).thenReturn(true);
+        when(player.getInventory()).thenThrow(new IllegalStateException("Disconnected"));
+        var buy = service.buyAuction(player, listing);
+        drain(buy);
+        assertFalse(buy.join().isSuccess());
+        verify(eco).withdraw(player, 10);
+        verify(eco, never()).deposit(any(), anyDouble());
+        checkHold(restart());
+    }
+
+    void checkHold(StorageProvider store) {
+        UUID id = listing.getAuctionId();
+        assertTrue(store.loadActiveAuctions().join().isEmpty());
+        assertTrue(store.loadPlayerAuctions(seller).join().isEmpty());
+        assertFalse(store.reserveBuy(id, UUID.randomUUID()).join());
+        assertFalse(store.finishBuy(id, UUID.randomUUID(), false).join());
+        assertTrue(store.finishBuy(id, player.getUniqueId(), false).join());
+        assertEquals(1, store.loadActiveAuctions().join().size());
     }
 }

@@ -64,3 +64,13 @@ See [SECURITY.md](.github/SECURITY.md).
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
+
+### Reviewing interrupted purchases
+
+An unsold listing with a buyer UUID is reserved. It stays hidden from buyers and the seller's collection bin until the purchase finishes. A declined withdrawal releases the reservation. An interrupted or uncertain payment requires staff review, even after restart.
+
+1. Stop all servers writing to the store and take a backup. Check unsold rows with a non-null `buyer_uuid` in `xauctions_data`, or records with `sold: false` and a `buyerUuid` in `data/auctions.json`.
+2. Match the listing ID, buyer, price and currency against the economy log and confirm whether the buyer received the item. Never infer a failed debit from a timeout.
+3. If no payment and no delivery occurred, clear the buyer UUID. If payment succeeded, verify or complete delivery once before marking the listing sold with the original buyer UUID. Leave uncertain cases reserved. Record the evidence and check the seller's collection bin after restart.
+
+Upgrade all servers together. Older builds do not recognize reservations. JSON storage is for one server only. Third-party storage adapters must implement `reserveBuy` and `finishBuy`.

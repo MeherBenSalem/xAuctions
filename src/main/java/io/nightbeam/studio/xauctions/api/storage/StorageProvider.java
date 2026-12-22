@@ -42,10 +42,16 @@ public interface StorageProvider {
      */
     void invalidateCache(UUID auctionId);
 
-    /**
-     * Atomic buy operation.
-     * 
-     * @return true if successful, false if already sold/unavailable.
-     */
-    CompletableFuture<Boolean> attemptBuy(UUID auctionId, UUID buyerUuid);
+    /** Claim an active listing without marking it sold. */
+    CompletableFuture<Boolean> reserveBuy(UUID auctionId, UUID buyerUuid);
+
+    /** Only the reservation owner can settle or release. Unknown outcomes stay reserved. */
+    CompletableFuture<Boolean> finishBuy(UUID auctionId, UUID buyerUuid, boolean paid);
+
+    /** Legacy operation for callers that have already settled payment. */
+    @Deprecated
+    default CompletableFuture<Boolean> attemptBuy(UUID auctionId, UUID buyerUuid) {
+        return reserveBuy(auctionId, buyerUuid).thenCompose(won -> won
+                ? finishBuy(auctionId, buyerUuid, true) : CompletableFuture.completedFuture(false));
+    }
 }

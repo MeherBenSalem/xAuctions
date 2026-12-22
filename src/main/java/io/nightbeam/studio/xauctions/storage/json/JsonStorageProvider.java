@@ -57,10 +57,10 @@ public class JsonStorageProvider implements StorageProvider {
 
     @Override
     public void shutdown() {
-        saveToFile();
+        persist(auctionCache);
     }
 
-    private void loadFromFile() {
+    private synchronized void loadFromFile() {
         if (!auctionsFile.exists())
             return;
 
@@ -75,12 +75,27 @@ public class JsonStorageProvider implements StorageProvider {
         }
     }
 
-    private void saveToFile() {
-        try (Writer writer = new FileWriter(auctionsFile)) {
-            gson.toJson(new ArrayList<>(auctionCache.values()), writer);
+    private synchronized void persist(Map<UUID, Auction> next) {
+        var target = auctionsFile.toPath();
+        var temp = target.resolveSibling("auctions.json.tmp");
+        try {
+            try (Writer writer = new FileWriter(temp.toFile())) {
+                gson.toJson(new ArrayList<>(next.values()), writer);
+            }
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            plugin.getLogger().log(Level.SEVERE, "Failed to save auctions.json", e);
+            throw new UncheckedIOException(e);
         }
+    }
+
+    // Publish only after a complete replacement. GUI callers never mutate the live cache.
+    private synchronized void replace(UUID id, Auction value) {
+        var next = new HashMap<>(auctionCache);
+        if (value == null) next.remove(id);
+        else next.put(id, value);
+        persist(next);
+        if (value == null) auctionCache.remove(id);
+        else auctionCache.put(id, value);
     }
 
     private void createBackup() {
@@ -107,71 +122,81 @@ public class JsonStorageProvider implements StorageProvider {
     @Override
     public CompletableFuture<Void> saveAuction(Auction auction) {
         return CompletableFuture.runAsync(() -> {
-            auctionCache.put(auction.getAuctionId(), auction);
-            saveToFile(); // In production, maybe throttle this
+            synchronized (this) {
+                if (auctionCache.containsKey(auction.getAuctionId())) throw new IllegalStateException("Duplicate ID");
+                replace(auction.getAuctionId(), auction.snapshot());
+            }
         });
     }
 
     @Override
     public CompletableFuture<Void> updateAuction(Auction auction) {
-        return saveAuction(auction);
+        return CompletableFuture.runAsync(() -> {
+            synchronized (this) {
+                Auction current = auctionCache.get(auction.getAuctionId());
+                if (current == null || current.isReserved() || current.isCollected()
+                        || current.isSold() != auction.isSold())
+                    throw new IllegalStateException("Listing changed");
+                replace(auction.getAuctionId(), auction.snapshot());
+            }
+        });
     }
 
     @Override
     public CompletableFuture<Void> deleteAuction(UUID auctionId) {
         return CompletableFuture.runAsync(() -> {
-            auctionCache.remove(auctionId);
-            saveToFile();
+            synchronized (this) {
+                Auction current = auctionCache.get(auctionId);
+                if (current != null && current.isReserved()) throw new IllegalStateException("Payment pending");
+                replace(auctionId, null);
+            }
         });
     }
 
     @Override
     public CompletableFuture<List<Auction>> loadActiveAuctions() {
         return CompletableFuture.supplyAsync(() -> auctionCache.values().stream()
-                .filter(a -> !a.isSold() && !a.isDeleted() && !a.isExpired())
-                .toList());
+                .filter(a -> !a.isReserved() && !a.isCollected() && !a.isSold() && !a.isDeleted() && !a.isExpired())
+                .map(Auction::snapshot).toList());
     }
 
     @Override
     public CompletableFuture<List<Auction>> loadPlayerAuctions(UUID sellerUuid) {
         return CompletableFuture.supplyAsync(() -> auctionCache.values().stream()
-                .filter(a -> a.getSellerUuid().equals(sellerUuid))
-                .toList());
+                .filter(a -> !a.isReserved() && a.getSellerUuid().equals(sellerUuid))
+                .map(Auction::snapshot).toList());
     }
 
     @Override
-    public void invalidateCache(UUID auctionId) {
-        // For JSON (flat file), if another server updated the file (via NFS/shared
-        // mount), we should reload.
-        // But typically JSON is single-server or strictly synced via FS events.
-        // If Redis says update, we might re-read from disk if we suspect disk changed.
-        // Here, we'll just remove from cache so next fetch loads from file/source.
-        auctionCache.remove(auctionId);
-        loadFromFile(); // Reloading all might be heavy, but safe for JSON.
+    public synchronized void invalidateCache(UUID auctionId) {
+        loadFromFile();
     }
 
     @Override
-    public CompletableFuture<Boolean> attemptBuy(UUID auctionId, UUID buyerUuid) {
+    public CompletableFuture<Boolean> reserveBuy(UUID id, UUID buyer) {
         return CompletableFuture.supplyAsync(() -> {
-            // Lock on specific auction or globally?
-            // Since we use ConcurrentHashMap, we can use compute.
-            // But we need to ensure the "isSold" check is atomic with the update.
+            synchronized (this) {
+                Auction current = auctionCache.get(id);
+                if (current == null || current.isReserved() || current.isSold() || current.isExpired()
+                        || current.isCollected() || current.isDeleted()) return false;
+                Auction next = current.snapshot();
+                next.setBuyerUuid(Objects.requireNonNull(buyer));
+                replace(id, next);
+                return true;
+            }
+        });
+    }
 
-            // synchronized block on the map or object?
-            // Safer to synchronize on the provider instance or a lock object for JSON
-            // provider simplicity.
-            synchronized (auctionCache) {
-                Auction auction = auctionCache.get(auctionId);
-                if (auction == null || auction.isSold() || auction.isExpired()) {
-                    return false;
-                }
-
-                // Mark as sold
-                auction.setSold(true);
-                auction.setBuyerUuid(buyerUuid);
-
-                // Save
-                saveToFile();
+    @Override
+    public CompletableFuture<Boolean> finishBuy(UUID id, UUID buyer, boolean paid) {
+        return CompletableFuture.supplyAsync(() -> {
+            synchronized (this) {
+                Auction current = auctionCache.get(id);
+                if (current == null || !current.isReserved() || !buyer.equals(current.getBuyerUuid())) return false;
+                Auction next = current.snapshot();
+                if (paid) next.setSold(true);
+                else next.setBuyerUuid(null);
+                replace(id, next);
                 return true;
             }
         });

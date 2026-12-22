@@ -85,31 +85,6 @@ public class SellCommand implements CommandExecutor {
 
         player.sendMessage("§eCreating auction...");
 
-        // We need to handle item removal manually if we are only selling partial stack
-        // But AuctionService usually removes the item from inventory.
-        // Let's check AuctionService implementation.
-        // AuctionServiceImpl removes request.item() from inventory.
-        // seller.getInventory().removeItem(request.item());
-        // Since we are passing a clone with specific amount, removeItem might work if
-        // it matches exactly.
-        // However, standard removeItem removes ANY matching item.
-        // For precise control (selling from hand), we should probably handle removal
-        // here or ensure service handles it right.
-        // Current Service: seller.getInventory().removeItem(request.item());
-        // This is risky if player has multiple stacks. It might remove from wrong
-        // stack.
-        // But for "Hand", we usually want to reduce hand.
-
-        // BETTER APPROACH:
-        // We reduce the hand amount locally here, and pass a generic "item" to service?
-        // OR we let service handle it.
-        // Service implementation: seller.getInventory().removeItem(request.item());
-        // If we sell 5 diamonds and have 64 in hand.
-        // request.item() is 5 diamonds.
-        // removeItem(5 diamonds) will remove 5 diamonds from inventory (likely starting
-        // from hotbar).
-        // This is generally acceptable behavior for /ah sell.
-
         plugin.getAuctionService().createAuction(request)
                 .thenAccept(result -> plugin.getPlatformAdapter().runEntityTask(player, () -> {
                     if (result.isSuccess()) {
