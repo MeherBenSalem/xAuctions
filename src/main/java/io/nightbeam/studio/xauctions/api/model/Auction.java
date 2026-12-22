@@ -41,6 +41,16 @@ public class Auction {
         this.collected = collected;
     }
 
+    public boolean isReserved() {
+        return !sold && buyerUuid != null;
+    }
+
+    public Auction snapshot() {
+        return new Auction(auctionId, sellerUuid, sellerName, buyerUuid,
+                itemStack == null ? null : itemStack.clone(), price, requestTime, startTime,
+                expireTime, type, currency, deleted, sold, collected);
+    }
+
     public static AuctionBuilder builder() {
         return new AuctionBuilder();
     }

@@ -6,7 +6,6 @@ import io.nightbeam.studio.xauctions.api.model.Auction;
 import io.nightbeam.studio.xauctions.api.storage.StorageProvider;
 import io.nightbeam.studio.xauctions.XAuctionsPlugin;
 import io.nightbeam.studio.xauctions.utils.ItemSerializer;
-import org.bukkit.Bukkit;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -29,11 +28,16 @@ public class SqlStorageProvider implements StorageProvider {
     @Override
     public void init() {
         HikariConfig config = new HikariConfig();
-        // TODO: Load these from config.yml properly
-        // For now, we assume defaults or placeholder values, user to configure.
-        config.setJdbcUrl("jdbc:mysql://localhost:3306/minecraft");
-        config.setUsername("root");
-        config.setPassword("password");
+        var settings = plugin.getConfig().getConfigurationSection("storage.connection");
+        if (settings == null) throw new IllegalStateException("Missing storage.connection");
+        String host = settings.getString("host", "localhost");
+        int port = settings.getInt("port", 3306);
+        String database = settings.getString("database", "xauctions");
+        config.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database);
+        config.setUsername(settings.getString("username"));
+        config.setPassword(settings.getString("password"));
+        config.setMaximumPoolSize(settings.getInt("max-pool-size", 10));
+        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
 
         // Optimizations
         config.addDataSourceProperty("cachePrepStmts", "true");
@@ -45,8 +49,11 @@ public class SqlStorageProvider implements StorageProvider {
         config.addDataSourceProperty("cacheResultSetMetadata", "true");
         config.addDataSourceProperty("maintainTimeStats", "false"); // Improve performance
 
-        dataSource = new HikariDataSource(config);
+        init(new HikariDataSource(config));
+    }
 
+    void init(HikariDataSource pool) {
+        dataSource = pool;
         createTable();
     }
 
@@ -101,9 +108,7 @@ public class SqlStorageProvider implements StorageProvider {
     public CompletableFuture<Void> saveAuction(Auction auction) {
         return CompletableFuture.runAsync(() -> {
             String sql = "INSERT INTO xauctions_data (auction_id, seller_uuid, seller_name, item_base64, price, currency_type, start_time, expire_time, is_sold, is_collected, buyer_uuid) "
-                    +
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?) " +
-                    "ON DUPLICATE KEY UPDATE is_sold=?, is_collected=?, buyer_uuid=?";
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?)";
 
             try (Connection conn = dataSource.getConnection();
                     PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -120,53 +125,64 @@ public class SqlStorageProvider implements StorageProvider {
                 ps.setBoolean(10, auction.isCollected());
                 ps.setString(11, auction.getBuyerUuid() != null ? auction.getBuyerUuid().toString() : null);
 
-                // Update part
-                ps.setBoolean(12, auction.isSold());
-                ps.setBoolean(13, auction.isCollected());
-                ps.setString(14, auction.getBuyerUuid() != null ? auction.getBuyerUuid().toString() : null);
-
                 ps.executeUpdate();
             } catch (SQLException e) {
-                plugin.getLogger().severe("Error saving auction " + auction.getAuctionId() + ": " + e.getMessage());
+                throw new java.util.concurrent.CompletionException(e);
             }
         });
     }
 
-    /**
-     * ATOMIC BUY OPERATION
-     * Returns true if the purchase was successful (row updated), false if already
-     * sold/gone.
-     */
     @Override
-    public CompletableFuture<Boolean> attemptBuy(UUID auctionId, UUID buyerUuid) {
+    public CompletableFuture<Boolean> reserveBuy(UUID auctionId, UUID buyerUuid) {
+        return changeReservation(auctionId, buyerUuid, "UPDATE xauctions_data SET buyer_uuid=? "
+                + "WHERE auction_id=? AND is_sold=false AND buyer_uuid IS NULL "
+                + "AND is_collected=false AND expire_time>?", true);
+    }
+
+    @Override
+    public CompletableFuture<Boolean> finishBuy(UUID auctionId, UUID buyerUuid, boolean paid) {
+        return changeReservation(auctionId, buyerUuid,
+                "UPDATE xauctions_data SET " + (paid ? "is_sold=true" : "buyer_uuid=NULL")
+                + " WHERE buyer_uuid=? AND auction_id=? AND is_sold=false", false);
+    }
+
+    private CompletableFuture<Boolean> changeReservation(UUID id, UUID buyer, String sql, boolean reserve) {
         return CompletableFuture.supplyAsync(() -> {
-            String sql = "UPDATE xauctions_data SET is_sold=true, buyer_uuid=? WHERE auction_id=? AND is_sold=false";
             try (Connection conn = dataSource.getConnection();
                     PreparedStatement ps = conn.prepareStatement(sql)) {
-
-                ps.setString(1, buyerUuid.toString());
-                ps.setString(2, auctionId.toString());
-
-                int rows = ps.executeUpdate();
-                return rows > 0; // If 1, we secured the item. If 0, someone else got it.
-
+                ps.setString(1, buyer.toString());
+                ps.setString(2, id.toString());
+                if (reserve) ps.setLong(3, System.currentTimeMillis());
+                return ps.executeUpdate() == 1;
             } catch (SQLException e) {
-                plugin.getLogger().severe("Error executing atomic buy for " + auctionId + ": " + e.getMessage());
-                return false;
+                throw new java.util.concurrent.CompletionException(e);
             }
         });
     }
 
     @Override
     public CompletableFuture<Void> updateAuction(Auction auction) {
-        return saveAuction(auction);
+        return CompletableFuture.runAsync(() -> {
+            String sql = "UPDATE xauctions_data SET is_collected=?, expire_time=? "
+                    + "WHERE auction_id=? AND is_sold=? AND is_collected=false AND (buyer_uuid IS NULL OR is_sold=true)";
+            try (Connection conn = dataSource.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setBoolean(1, auction.isCollected());
+                ps.setLong(2, auction.getExpireTime());
+                ps.setString(3, auction.getAuctionId().toString());
+                ps.setBoolean(4, auction.isSold());
+                if (ps.executeUpdate() != 1) throw new IllegalStateException("Listing changed");
+            } catch (SQLException e) {
+                throw new java.util.concurrent.CompletionException(e);
+            }
+        });
     }
 
     @Override
     public CompletableFuture<Void> deleteAuction(UUID auctionId) {
         return CompletableFuture.runAsync(() -> {
             try (Connection conn = dataSource.getConnection();
-                    PreparedStatement ps = conn.prepareStatement("DELETE FROM xauctions_data WHERE auction_id=?")) {
+                    PreparedStatement ps = conn.prepareStatement("DELETE FROM xauctions_data WHERE auction_id=? AND (buyer_uuid IS NULL OR is_sold=true)")) {
                 ps.setString(1, auctionId.toString());
                 ps.executeUpdate();
             } catch (SQLException e) {
@@ -180,7 +196,7 @@ public class SqlStorageProvider implements StorageProvider {
         return CompletableFuture.supplyAsync(() -> {
             List<Auction> auctions = new ArrayList<>();
             // Select NOT sold and NOT expired
-            String sql = "SELECT * FROM xauctions_data WHERE is_sold=false AND expire_time > ?";
+            String sql = "SELECT * FROM xauctions_data WHERE is_sold=false AND is_collected=false AND buyer_uuid IS NULL AND expire_time > ?";
             try (Connection conn = dataSource.getConnection();
                     PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setLong(1, System.currentTimeMillis());
@@ -200,7 +216,7 @@ public class SqlStorageProvider implements StorageProvider {
     public CompletableFuture<List<Auction>> loadPlayerAuctions(UUID sellerUuid) {
         return CompletableFuture.supplyAsync(() -> {
             List<Auction> auctions = new ArrayList<>();
-            String sql = "SELECT * FROM xauctions_data WHERE seller_uuid=?";
+            String sql = "SELECT * FROM xauctions_data WHERE seller_uuid=? AND (buyer_uuid IS NULL OR is_sold=true)";
             try (Connection conn = dataSource.getConnection();
                     PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, sellerUuid.toString());

@@ -70,11 +70,8 @@ public class VaultProvider implements EconomyProvider {
     @Override
     public boolean withdraw(OfflinePlayer player, double amount) {
         if (!available) return false;
-        try {
-            return economy.withdrawPlayer(player, amount).transactionSuccess();
-        } catch (Throwable t) {
-            return false;
-        }
+        // A thrown call has an unknown outcome. Only a confirmed rejection may release a listing.
+        return economy.withdrawPlayer(player, amount).transactionSuccess();
     }
 
     @Override
